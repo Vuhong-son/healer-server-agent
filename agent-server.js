@@ -91,6 +91,124 @@ setInterval(sampleDisks, 30000);
 sampleGpu();
 sampleDisks();
 
+// ===== PERSISTENT LIVE SCREEN & INPUT HELPER (ZERO WINDOW FLASH) =====
+let screenHelper = null;
+let screenPending = [];
+let screenStdoutBuf = '';
+
+function ensureScreenHelper() {
+  if (screenHelper && !screenHelper.killed) return screenHelper;
+  const helperPath = path.join(__dirname, 'screen-helper.ps1');
+  const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$sig = '[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e);'
+$winMouse = Add-Type -MemberDefinition $sig -Name 'WinMouse' -Namespace 'Healer' -PassThru
+$enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  try {
+    $cmd = $line | ConvertFrom-Json
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    if ($cmd.op -eq 'cap') {
+      $q = [long]($cmd.q)
+      if ($q -lt 20 -or $q -gt 95) { $q = 60 }
+      $scale = [double]($cmd.scale)
+      if ($scale -lt 0.25 -or $scale -gt 1.0) { $scale = 0.7 }
+      $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+      $g.Dispose()
+      $outBmp = $bmp
+      if ($scale -lt 0.99) {
+        $nw = [int]([Math]::Max(320, $bounds.Width * $scale))
+        $nh = [int]([Math]::Max(200, $bounds.Height * $scale))
+        $outBmp = New-Object System.Drawing.Bitmap($nw, $nh)
+        $g2 = [System.Drawing.Graphics]::FromImage($outBmp)
+        $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear
+        $g2.DrawImage($bmp, 0, 0, $nw, $nh)
+        $g2.Dispose()
+        $bmp.Dispose()
+      }
+      $ms = New-Object System.IO.MemoryStream
+      $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+      $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, $q)
+      $outBmp.Save($ms, $enc, $ep)
+      $outBmp.Dispose()
+      $b64 = [Convert]::ToBase64String($ms.ToArray())
+      $ms.Dispose()
+      [Console]::Out.WriteLine("OK|$($bounds.Width)|$($bounds.Height)|$b64")
+    } elseif ($cmd.op -eq 'input') {
+      $x = [int]([Math]::Round([double]$cmd.xNorm * $bounds.Width))
+      $y = [int]([Math]::Round([double]$cmd.yNorm * $bounds.Height))
+      if ($cmd.type -eq 'move') {
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+      } elseif ($cmd.type -eq 'click') {
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+        $winMouse::mouse_event(2, 0, 0, 0, 0)
+        $winMouse::mouse_event(4, 0, 0, 0, 0)
+      } elseif ($cmd.type -eq 'dblclick') {
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+        $winMouse::mouse_event(2, 0, 0, 0, 0); $winMouse::mouse_event(4, 0, 0, 0, 0)
+        Start-Sleep -Milliseconds 40
+        $winMouse::mouse_event(2, 0, 0, 0, 0); $winMouse::mouse_event(4, 0, 0, 0, 0)
+      } elseif ($cmd.type -eq 'rightclick') {
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+        $winMouse::mouse_event(8, 0, 0, 0, 0)
+        $winMouse::mouse_event(16, 0, 0, 0, 0)
+      } elseif ($cmd.type -eq 'wheel') {
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+        $winMouse::mouse_event(2048, 0, 0, [int]$cmd.delta, 0)
+      } elseif ($cmd.type -eq 'text') {
+        [System.Windows.Forms.SendKeys]::SendWait([string]$cmd.text)
+      } elseif ($cmd.type -eq 'key') {
+        [System.Windows.Forms.SendKeys]::SendWait([string]$cmd.key)
+      }
+      [Console]::Out.WriteLine("OK|INPUT")
+    }
+  } catch {
+    [Console]::Out.WriteLine("ERR|" + [regex]::Replace($_.Exception.Message, '\\s+', ' '))
+  }
+}
+`;
+  fs.writeFileSync(helperPath, psScript, 'utf8');
+  screenHelper = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helperPath], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true
+  });
+  screenHelper.stdout.on('data', (chunk) => {
+    screenStdoutBuf += chunk.toString('utf8');
+    let nl;
+    while ((nl = screenStdoutBuf.indexOf('\n')) !== -1) {
+      const line = screenStdoutBuf.slice(0, nl).trim();
+      screenStdoutBuf = screenStdoutBuf.slice(nl + 1);
+      const next = screenPending.shift();
+      if (next) next.resolve(line);
+    }
+  });
+  screenHelper.on('exit', () => {
+    screenHelper = null;
+    while (screenPending.length) {
+      const next = screenPending.shift();
+      next.reject(new Error('Screen helper exited'));
+    }
+  });
+  return screenHelper;
+}
+
+function runScreenCommand(payloadObj) {
+  return new Promise((resolve, reject) => {
+    const helper = ensureScreenHelper();
+    const timer = setTimeout(() => {
+      reject(new Error('Screen helper timeout'));
+    }, 10000);
+    screenPending.push({
+      resolve: (line) => { clearTimeout(timer); resolve(line); },
+      reject: (err) => { clearTimeout(timer); reject(err); }
+    });
+    helper.stdin.write(JSON.stringify(payloadObj) + '\n');
+  });
+}
+
 const TOOL_CATALOG = [
   {
     id: 'healer-via-studio',
@@ -258,7 +376,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.2.5',
+        agentVersion: '1.3.0',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -365,6 +483,41 @@ const server = http.createServer(async (req, res) => {
       if (!tool || !tool.port) return sendJson(res, 400, { ok: false, error: 'Tool này không chạy cổng dịch vụ.' });
       await stopToolByPort(tool.port);
       return sendJson(res, 200, { ok: true, message: `Đã tắt ${tool.name} (cổng ${tool.port}).` });
+    }
+
+    if (req.method === 'GET' && p === '/agent/screen.jpg') {
+      const q = Math.max(25, Math.min(90, Number(u.searchParams.get('q')) || 60));
+      const scale = Math.max(0.3, Math.min(1, Number(u.searchParams.get('scale')) || 0.7));
+      const line = await runScreenCommand({ op: 'cap', q, scale });
+      if (!line.startsWith('OK|')) throw new Error(line.slice(4) || 'Screen capture failed');
+      const parts = line.split('|');
+      const w = parts[1];
+      const h = parts[2];
+      const buf = Buffer.from(parts[3], 'base64');
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Content-Length': String(buf.length),
+        'X-Screen-Width': String(w),
+        'X-Screen-Height': String(h),
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store'
+      });
+      return res.end(buf);
+    }
+
+    if (req.method === 'POST' && p === '/agent/input') {
+      const body = await readJsonBody(req);
+      const line = await runScreenCommand({
+        op: 'input',
+        type: String(body.type || 'click'),
+        xNorm: Number(body.xNorm) || 0,
+        yNorm: Number(body.yNorm) || 0,
+        delta: Number(body.delta) || 0,
+        key: String(body.key || ''),
+        text: String(body.text || '')
+      });
+      if (!line.startsWith('OK|')) throw new Error(line.slice(4) || 'Input failed');
+      return sendJson(res, 200, { ok: true });
     }
 
     if (req.method === 'POST' && p === '/agent/self-update') {
