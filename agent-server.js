@@ -43,7 +43,7 @@ async function sampleGpu() {
     const { stdout } = await execFileAsync('nvidia-smi', [
       '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu',
       '--format=csv,noheader,nounits'
-    ], { timeout: 3000 });
+    ], { timeout: 3000, windowsHide: true });
     const line = String(stdout || '').trim().split(/\r?\n/)[0];
     if (line) {
       const [name, util, memUsed, memTotal, temp] = line.split(',').map(s => s.trim());
@@ -63,13 +63,25 @@ async function sampleGpu() {
 
 async function sampleDisks() {
   try {
-    const { stdout } = await execFileAsync('powershell', [
-      '-NoProfile',
-      '-Command',
-      "Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Used -ne $null -and ($_.Used + $_.Free) -gt 0 } | ForEach-Object { [PSCustomObject]@{ name=$_.Name; freeGb=[math]::Round($_.Free/1GB,1); totalGb=[math]::Round(($_.Used+$_.Free)/1GB,1); usedPct=[math]::Round(($_.Used/($_.Used+$_.Free))*100) } } | ConvertTo-Json -Compress"
-    ], { timeout: 5000 });
-    const parsed = JSON.parse(String(stdout || '[]').trim() || '[]');
-    liveDisks = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+    const drives = [];
+    for (const letter of ['C', 'D', 'E']) {
+      const root = `${letter}:\\`;
+      if (!fs.existsSync(root)) continue;
+      if (typeof fs.statfsSync === 'function') {
+        const st = fs.statfsSync(root);
+        const total = st.blocks * st.bsize;
+        const free = st.bavail * st.bsize;
+        if (total > 0) {
+          drives.push({
+            name: letter,
+            freeGb: Number((free / 1073741824).toFixed(1)),
+            totalGb: Number((total / 1073741824).toFixed(1)),
+            usedPct: Math.round(((total - free) / total) * 100)
+          });
+        }
+      }
+    }
+    liveDisks = drives;
   } catch {}
 }
 
@@ -179,9 +191,10 @@ async function stopToolByPort(port) {
   if (!port) return;
   await execFileAsync('powershell', [
     '-NoProfile',
+    '-WindowStyle', 'Hidden',
     '-Command',
     `Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }`
-  ], { timeout: 15000 }).catch(() => {});
+  ], { timeout: 15000, windowsHide: true }).catch(() => {});
 }
 
 async function downloadAndExtract(url, destDir) {
@@ -198,9 +211,10 @@ async function downloadAndExtract(url, destDir) {
   try {
     await execFileAsync('powershell', [
       '-NoProfile',
+      '-WindowStyle', 'Hidden',
       '-Command',
       `Expand-Archive -Path '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`
-    ], { timeout: 180000 });
+    ], { timeout: 180000, windowsHide: true });
   } finally {
     await fsp.unlink(tmpZip).catch(() => {});
   }
@@ -244,7 +258,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.2.4',
+        agentVersion: '1.2.5',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
