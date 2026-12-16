@@ -244,7 +244,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.1.0',
+        agentVersion: '1.2.0',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -351,6 +351,27 @@ const server = http.createServer(async (req, res) => {
       if (!tool || !tool.port) return sendJson(res, 400, { ok: false, error: 'Tool này không chạy cổng dịch vụ.' });
       await stopToolByPort(tool.port);
       return sendJson(res, 200, { ok: true, message: `Đã tắt ${tool.name} (cổng ${tool.port}).` });
+    }
+
+    if (req.method === 'POST' && p === '/agent/self-update') {
+      const url = `https://raw.githubusercontent.com/Vuhong-son/healer-server-agent/main/agent-server.js?t=${Date.now()}`;
+      const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error(`Tải agent-server.js mới thất bại (HTTP ${r.status})`);
+      const code = await r.text();
+      if (!code.includes('HEALER Server Agent')) throw new Error('File tải về không hợp lệ.');
+      await fsp.writeFile(path.join(__dirname, 'agent-server.js'), code, 'utf8');
+      sendJson(res, 200, { ok: true, message: 'Đã tải bản Agent mới nhất từ GitHub! Đang tự khởi động lại trong 2 giây...' });
+
+      const vbsPath = path.join(__dirname, 'Chay_Agent_An.vbs');
+      setTimeout(() => {
+        spawn('cmd.exe', ['/c', `timeout /t 1 /nobreak >nul && wscript "${vbsPath}"`], {
+          cwd: __dirname,
+          detached: true,
+          stdio: 'ignore'
+        }).unref();
+        process.exit(0);
+      }, 300);
+      return;
     }
 
     sendJson(res, 404, { ok: false, error: 'Not Found' });
