@@ -244,7 +244,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.2.1',
+        agentVersion: '1.2.2',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -363,8 +363,9 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, { ok: true, message: 'Đã tải bản Agent mới nhất từ GitHub! Đang tự khởi động lại trong 2 giây...' });
 
       const vbsPath = path.join(__dirname, 'Chay_Agent_An.vbs');
+      const psCmd = `Start-Sleep -Seconds 2; Start-Process -FilePath 'wscript.exe' -ArgumentList '"${vbsPath.replace(/'/g, "''")}"' -WorkingDirectory '${__dirname.replace(/'/g, "''")}'`;
       setTimeout(() => {
-        spawn('cmd.exe', ['/c', `ping 127.0.0.1 -n 3 >nul & wscript.exe "${vbsPath}"`], {
+        spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
           cwd: __dirname,
           detached: true,
           stdio: 'ignore',
