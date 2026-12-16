@@ -14,6 +14,14 @@ const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.AGENT_PORT) || 18700;
 const INSTALL_ROOT = process.env.HEALER_INSTALL_ROOT || 'C:\\Healer Tool';
 
+// Prevent transient errors from crashing the 24/7 Server Agent
+process.on('uncaughtException', (err) => {
+  console.error('[Agent uncaughtException]', err?.message || err);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[Agent unhandledRejection]', err?.message || err);
+});
+
 // ===== LIVE HARDWARE TELEMETRY (CPU %, GPU RTX via nvidia-smi, DISK) =====
 let prevCpuSnap = os.cpus();
 let liveCpuPct = 0;
@@ -91,10 +99,18 @@ setInterval(sampleDisks, 30000);
 sampleGpu();
 sampleDisks();
 
-// ===== PERSISTENT LIVE SCREEN & INPUT HELPER (ZERO WINDOW FLASH) =====
+// ===== PERSISTENT LIVE SCREEN & INPUT HELPER (ZERO WINDOW FLASH, AUTO-IDLE FREE RAM) =====
 let screenHelper = null;
 let screenPending = [];
 let screenStdoutBuf = '';
+let lastScreenActivityAt = 0;
+
+setInterval(() => {
+  if (screenHelper && !screenHelper.killed && Date.now() - lastScreenActivityAt > 60000 && screenPending.length === 0) {
+    try { screenHelper.kill(); } catch {}
+    screenHelper = null;
+  }
+}, 15000);
 
 function ensureScreenHelper() {
   if (screenHelper && !screenHelper.killed) return screenHelper;
@@ -196,6 +212,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 }
 
 function runScreenCommand(payloadObj) {
+  lastScreenActivityAt = Date.now();
   return new Promise((resolve, reject) => {
     const helper = ensureScreenHelper();
     const timer = setTimeout(() => {
@@ -376,7 +393,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.3.0',
+        agentVersion: '1.4.0',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -520,11 +537,120 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (req.method === 'POST' && p === '/agent/cleanup') {
+      const ramBeforeGb = Number(((os.totalmem() - os.freemem()) / 1073741824).toFixed(2));
+      let freedBytes = 0;
+      let removedFiles = 0;
+
+      const cleanDirFiles = async (dirPath, { maxAgeMs = 0, nameRegex = null } = {}) => {
+        if (!fs.existsSync(dirPath)) return;
+        const entries = await fsp.readdir(dirPath, { withFileTypes: true }).catch(() => []);
+        const now = Date.now();
+        for (const ent of entries) {
+          const full = path.join(dirPath, ent.name);
+          if (ent.isDirectory()) {
+            if (/^(healer_stage_|healer_upd_)/i.test(ent.name)) {
+              const st = await fsp.stat(full).catch(() => null);
+              if (!maxAgeMs || (st && now - st.mtimeMs > maxAgeMs)) {
+                await fsp.rm(full, { recursive: true, force: true }).catch(() => {});
+                removedFiles++;
+              }
+            }
+            continue;
+          }
+          if (nameRegex && !nameRegex.test(ent.name)) continue;
+          const st = await fsp.stat(full).catch(() => null);
+          if (!st) continue;
+          if (maxAgeMs && now - st.mtimeMs < maxAgeMs) continue;
+          try {
+            await fsp.unlink(full);
+            freedBytes += st.size;
+            removedFiles++;
+          } catch {}
+        }
+      };
+
+      // 1. Clean temporary FFmpeg variants (NEVER touches downloaded videos/ or pages.json)
+      await cleanDirFiles(path.join(INSTALL_ROOT, 'HEALER Page Studio', 'data', 'temp_variants'), { maxAgeMs: 0 });
+      await cleanDirFiles(path.join(INSTALL_ROOT, 'HEALER Page Studio', 'resources', 'app', 'data', 'temp_variants'), { maxAgeMs: 0 });
+
+      // 2. Clean HEALER temp zips/updates & old temp files (> 6 hours)
+      await cleanDirFiles(os.tmpdir(), { maxAgeMs: 0, nameRegex: /^(healer_.*\.(zip|tmp)|Cai_Dat_HEALER_.*\.bat)$/i });
+      await cleanDirFiles(os.tmpdir(), { maxAgeMs: 6 * 3600 * 1000, nameRegex: /\.(tmp|log|dmp)$/i });
+
+      // 3. Close idle screen helper if active
+      if (screenHelper && !screenHelper.killed && screenPending.length === 0) {
+        try { screenHelper.kill(); } catch {}
+        screenHelper = null;
+      }
+
+      // 4. Trim working-set memory of running Node/Electron/Chrome processes safely
+      const trimPs = path.join(os.tmpdir(), 'healer_trim_ram.ps1');
+      fs.writeFileSync(trimPs, `
+$sig = '[DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr hProcess);'
+$psapi = Add-Type -MemberDefinition $sig -Name 'RamTrim' -Namespace 'Healer' -PassThru
+Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'node|electron|chrome|HEALER' } | ForEach-Object {
+  try { $psapi::EmptyWorkingSet($_.Handle) | Out-Null } catch {}
+}
+`, 'utf8');
+      await execFileAsync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', trimPs], {
+        timeout: 10000,
+        windowsHide: true
+      }).catch(() => {});
+      await fsp.unlink(trimPs).catch(() => {});
+
+      const ramAfterGb = Number(((os.totalmem() - os.freemem()) / 1073741824).toFixed(2));
+      const freedRamGb = Number(Math.max(0, ramBeforeGb - ramAfterGb).toFixed(2));
+      const freedMb = Number((freedBytes / (1024 * 1024)).toFixed(1));
+      return sendJson(res, 200, {
+        ok: true,
+        freedMb,
+        removedFiles,
+        ramBeforeGb,
+        ramAfterGb,
+        freedRamGb,
+        message: `Đã dọn ${removedFiles} file rác (${freedMb} MB) & giải phóng ${freedRamGb} GB RAM (đang dùng ${ramAfterGb} GB)!`
+      });
+    }
+
+    if (req.method === 'POST' && p === '/agent/start-all') {
+      const started = [];
+      for (const tool of TOOL_CATALOG) {
+        if (!tool.exe) continue;
+        const already = await checkPortOpen(tool.port);
+        if (already) continue;
+        const toolDir = path.join(INSTALL_ROOT, tool.folder);
+        const exeFull = path.join(toolDir, tool.exe);
+        if (fs.existsSync(exeFull)) {
+          spawn(exeFull, [], { cwd: toolDir, detached: true, stdio: 'ignore' }).unref();
+          started.push(tool.name);
+        }
+      }
+      return sendJson(res, 200, { ok: true, started, message: started.length ? `Đã bật ${started.join(', ')}` : 'Tất cả tool đã cài đều đang chạy.' });
+    }
+
+    if (req.method === 'POST' && p === '/agent/stop-all') {
+      for (const tool of TOOL_CATALOG) {
+        if (tool.port) await stopToolByPort(tool.port);
+      }
+      return sendJson(res, 200, { ok: true, message: 'Đã tắt toàn bộ tool trên PC Server.' });
+    }
+
     if (req.method === 'POST' && p === '/agent/self-update') {
-      const url = `https://raw.githubusercontent.com/Vuhong-son/healer-server-agent/main/agent-server.js?t=${Date.now()}`;
-      const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
-      if (!r.ok) throw new Error(`Tải agent-server.js mới thất bại (HTTP ${r.status})`);
-      const code = await r.text();
+      let code = '';
+      // Prefer GitHub Contents API (zero 5-minute CDN lag), fallback to raw.githubusercontent.com
+      const apiRes = await fetch('https://api.github.com/repos/Vuhong-son/healer-server-agent/contents/agent-server.js', {
+        headers: { 'Accept': 'application/vnd.github.raw', 'User-Agent': 'HEALER-Agent' },
+        signal: AbortSignal.timeout(20000)
+      }).catch(() => null);
+      if (apiRes && apiRes.ok) {
+        code = await apiRes.text();
+      } else {
+        const url = `https://raw.githubusercontent.com/Vuhong-son/healer-server-agent/main/agent-server.js?t=${Date.now()}`;
+        const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
+        if (!r.ok) throw new Error(`Tải agent-server.js mới thất bại (HTTP ${r.status})`);
+        code = await r.text();
+      }
       if (!code.includes('HEALER Server Agent')) throw new Error('File tải về không hợp lệ.');
       await fsp.writeFile(path.join(__dirname, 'agent-server.js'), code, 'utf8');
       sendJson(res, 200, { ok: true, message: 'Đã tải bản Agent mới nhất từ GitHub! Đang tự khởi động lại trong 2 giây...' });
