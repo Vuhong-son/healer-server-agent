@@ -244,7 +244,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.2.0',
+        agentVersion: '1.2.1',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -364,10 +364,11 @@ const server = http.createServer(async (req, res) => {
 
       const vbsPath = path.join(__dirname, 'Chay_Agent_An.vbs');
       setTimeout(() => {
-        spawn('cmd.exe', ['/c', `timeout /t 1 /nobreak >nul && wscript "${vbsPath}"`], {
+        spawn('cmd.exe', ['/c', `ping 127.0.0.1 -n 3 >nul & wscript.exe "${vbsPath}"`], {
           cwd: __dirname,
           detached: true,
-          stdio: 'ignore'
+          stdio: 'ignore',
+          windowsHide: true
         }).unref();
         process.exit(0);
       }, 300);
