@@ -14,6 +14,71 @@ const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.AGENT_PORT) || 18700;
 const INSTALL_ROOT = process.env.HEALER_INSTALL_ROOT || 'C:\\Healer Tool';
 
+// ===== LIVE HARDWARE TELEMETRY (CPU %, GPU RTX via nvidia-smi, DISK) =====
+let prevCpuSnap = os.cpus();
+let liveCpuPct = 0;
+let liveGpuInfo = null;
+let liveDisks = [];
+
+function sampleCpuPct() {
+  const curr = os.cpus();
+  let idleDiff = 0;
+  let totalDiff = 0;
+  for (let i = 0; i < curr.length; i++) {
+    const p = prevCpuSnap[i]?.times || { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
+    const c = curr[i].times;
+    const idle = c.idle - p.idle;
+    const total = (c.user - p.user) + (c.nice - p.nice) + (c.sys - p.sys) + (c.irq - p.irq) + idle;
+    idleDiff += idle;
+    totalDiff += total;
+  }
+  prevCpuSnap = curr;
+  if (totalDiff > 0) {
+    liveCpuPct = Math.max(0, Math.min(100, Math.round((1 - idleDiff / totalDiff) * 100)));
+  }
+}
+
+async function sampleGpu() {
+  try {
+    const { stdout } = await execFileAsync('nvidia-smi', [
+      '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu',
+      '--format=csv,noheader,nounits'
+    ], { timeout: 3000 });
+    const line = String(stdout || '').trim().split(/\r?\n/)[0];
+    if (line) {
+      const [name, util, memUsed, memTotal, temp] = line.split(',').map(s => s.trim());
+      liveGpuInfo = {
+        name: name || 'NVIDIA GPU',
+        utilPct: Number(util) || 0,
+        vramUsedGb: Number(((Number(memUsed) || 0) / 1024).toFixed(1)),
+        vramTotalGb: Number(((Number(memTotal) || 0) / 1024).toFixed(1)),
+        vramPct: Number(memTotal) > 0 ? Math.round((Number(memUsed) / Number(memTotal)) * 100) : 0,
+        tempC: Number(temp) || 0
+      };
+    }
+  } catch {
+    // No NVIDIA GPU or nvidia-smi unavailable
+  }
+}
+
+async function sampleDisks() {
+  try {
+    const { stdout } = await execFileAsync('powershell', [
+      '-NoProfile',
+      '-Command',
+      "Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Used -ne $null -and ($_.Used + $_.Free) -gt 0 } | ForEach-Object { [PSCustomObject]@{ name=$_.Name; freeGb=[math]::Round($_.Free/1GB,1); totalGb=[math]::Round(($_.Used+$_.Free)/1GB,1); usedPct=[math]::Round(($_.Used/($_.Used+$_.Free))*100) } } | ConvertTo-Json -Compress"
+    ], { timeout: 5000 });
+    const parsed = JSON.parse(String(stdout || '[]').trim() || '[]');
+    liveDisks = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+  } catch {}
+}
+
+setInterval(sampleCpuPct, 2000);
+setInterval(sampleGpu, 4000);
+setInterval(sampleDisks, 30000);
+sampleGpu();
+sampleDisks();
+
 const TOOL_CATALOG = [
   {
     id: 'healer-via-studio',
@@ -173,18 +238,53 @@ const server = http.createServer(async (req, res) => {
           running
         };
       }));
+      const cpuModel = (os.cpus()[0]?.model || '').trim();
+      const freeRamGb = Number((freeMem / 1073741824).toFixed(1));
+      const estChromeThreads = Math.max(1, Math.floor(freeRamGb / 1.5));
+      const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.0.0',
+        agentVersion: '1.1.0',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
+        cpuModel,
         cpuCount: os.cpus().length,
+        cpuPct: liveCpuPct,
         ramTotalGb: Number((totalMem / 1073741824).toFixed(1)),
         ramUsedGb: Number((usedMem / 1073741824).toFixed(1)),
+        ramFreeGb: freeRamGb,
         ramPct: Math.round((usedMem / totalMem) * 100),
+        gpu: liveGpuInfo,
+        disks: liveDisks,
+        capacity: { estChromeThreads, estPhoneThreads },
         uptimeHours: Number((os.uptime() / 3600).toFixed(1)),
         installRoot: INSTALL_ROOT,
         tools
+      });
+    }
+
+    if (req.method === 'GET' && p === '/agent/metrics') {
+      const totalMem = os.totalmem();
+      const freeMem = os.freemem();
+      const usedMem = totalMem - freeMem;
+      const freeRamGb = Number((freeMem / 1073741824).toFixed(1));
+      return sendJson(res, 200, {
+        ok: true,
+        hostname: os.hostname(),
+        cpuModel: (os.cpus()[0]?.model || '').trim(),
+        cpuCount: os.cpus().length,
+        cpuPct: liveCpuPct,
+        ramTotalGb: Number((totalMem / 1073741824).toFixed(1)),
+        ramUsedGb: Number((usedMem / 1073741824).toFixed(1)),
+        ramFreeGb: freeRamGb,
+        ramPct: Math.round((usedMem / totalMem) * 100),
+        gpu: liveGpuInfo,
+        disks: liveDisks,
+        capacity: {
+          estChromeThreads: Math.max(1, Math.floor(freeRamGb / 1.5)),
+          estPhoneThreads: Math.max(1, Math.floor(freeRamGb / 3.2))
+        },
+        uptimeHours: Number((os.uptime() / 3600).toFixed(1))
       });
     }
 
