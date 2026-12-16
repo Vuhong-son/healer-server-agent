@@ -19,7 +19,7 @@ if errorlevel 1 (
 )
 
 echo [2/5] Tai HEALER Server Agent moi nhat tu GitHub...
-powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vuhong-son/healer-server-agent/main/agent-server.js' -OutFile '%AGENT_DIR%\agent-server.js'; Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vuhong-son/healer-server-agent/main/Chay_Agent_An.vbs' -OutFile '%AGENT_DIR%\Chay_Agent_An.vbs'"
+powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; $ts=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); Invoke-WebRequest -Uri ('https://raw.githubusercontent.com/Vuhong-son/healer-server-agent/main/agent-server.js?t='+$ts) -OutFile '%AGENT_DIR%\agent-server.js'; Invoke-WebRequest -Uri ('https://raw.githubusercontent.com/Vuhong-son/healer-server-agent/main/Chay_Agent_An.vbs?t='+$ts) -OutFile '%AGENT_DIR%\Chay_Agent_An.vbs'"
 
 echo [3/5] Mo Windows Firewall cho dai Tailscale (100.64.0.0/10) cong 18700,3110,18710,18638...
 netsh advfirewall firewall delete rule name="HEALER_Tailscale_Ports" >nul 2>&1
@@ -31,6 +31,8 @@ powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = 
 echo [5/5] Khoi dong HEALER Server Agent (cong 18700)...
 powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 18700 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"
 wscript "%AGENT_DIR%\Chay_Agent_An.vbs"
+ping 127.0.0.1 -n 3 >nul
+powershell -NoProfile -Command "try { $r = Invoke-RestMethod 'http://127.0.0.1:18700/agent/status' -TimeoutSec 3; Write-Host ('[OK] Agent dang chay v' + $r.agentVersion + ' tren cong 18700!') } catch { Write-Host '[LOI] Agent chua nghe cong 18700 - chay thu node truc tiep de xem loi:'; node '%AGENT_DIR%\agent-server.js' }"
 
 echo.
 echo ========================================================================
