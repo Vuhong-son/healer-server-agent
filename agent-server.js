@@ -362,27 +362,21 @@ const server = http.createServer(async (req, res) => {
       await fsp.writeFile(path.join(__dirname, 'agent-server.js'), code, 'utf8');
       sendJson(res, 200, { ok: true, message: 'Đã tải bản Agent mới nhất từ GitHub! Đang tự khởi động lại trong 2 giây...' });
 
-      const scriptPath = path.join(__dirname, 'agent-server.js');
+      const vbsPath = path.join(__dirname, 'Chay_Agent_An.vbs');
+      const psScript = [
+        'Start-Sleep -Seconds 2',
+        `Start-Process -FilePath 'wscript.exe' -ArgumentList '\`"${vbsPath.replace(/'/g, "''")}\`"' -WorkingDirectory '${__dirname.replace(/'/g, "''")}'`
+      ].join('; ');
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
       setTimeout(() => {
-        server.close(() => {
-          spawn(process.execPath, [scriptPath], {
-            cwd: __dirname,
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true
-          }).unref();
-          process.exit(0);
-        });
-        setTimeout(() => {
-          spawn(process.execPath, [scriptPath], {
-            cwd: __dirname,
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true
-          }).unref();
-          process.exit(0);
-        }, 1200);
-      }, 250);
+        spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+          cwd: __dirname,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        }).unref();
+        process.exit(0);
+      }, 300);
       return;
     }
 
