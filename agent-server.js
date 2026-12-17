@@ -308,8 +308,29 @@ const TOOL_CATALOG = [
     port: 0,
     repo: 'Vuhong-son/healer-extension',
     fullAsset: 'app-update.zip'
+  },
+  {
+    id: 'healer-antidetect',
+    name: 'HEALER Antidetect (Hidemium)',
+    folder: 'HEALER Antidetect',
+    exe: 'Start Hidemium.vbs',
+    appSubDir: 'Hook',
+    port: 2222,
+    repo: 'Vuhong-son/healer-antidetect',
+    fullAsset: 'healer-antidetect-Full.zip'
   }
 ];
+
+function launchToolExe(exeFull, toolDir) {
+  const ext = path.extname(exeFull).toLowerCase();
+  if (ext === '.vbs') {
+    spawn('wscript.exe', [exeFull], { cwd: toolDir, detached: true, stdio: 'ignore' }).unref();
+  } else if (ext === '.bat' || ext === '.cmd') {
+    spawn('cmd.exe', ['/c', exeFull], { cwd: toolDir, detached: true, stdio: 'ignore' }).unref();
+  } else {
+    spawn(exeFull, [], { cwd: toolDir, detached: true, stdio: 'ignore' }).unref();
+  }
+}
 
 function sendJson(res, status, obj) {
   res.writeHead(status, {
@@ -435,7 +456,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.2',
+        agentVersion: '1.4.3',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -513,7 +534,7 @@ const server = http.createServer(async (req, res) => {
       if (wasRunning && tool.exe) {
         const exeFull = path.join(INSTALL_ROOT, tool.folder, tool.exe);
         if (fs.existsSync(exeFull)) {
-          spawn(exeFull, [], { cwd: path.join(INSTALL_ROOT, tool.folder), detached: true, stdio: 'ignore' }).unref();
+          launchToolExe(exeFull, path.join(INSTALL_ROOT, tool.folder));
         }
       }
       return sendJson(res, 200, {
@@ -532,7 +553,7 @@ const server = http.createServer(async (req, res) => {
       if (!fs.existsSync(exeFull)) {
         return sendJson(res, 404, { ok: false, error: `Chưa cài đặt ${tool.name}. Hãy bấm Tải & Cài từ GitHub trước!` });
       }
-      spawn(exeFull, [], { cwd: toolDir, detached: true, stdio: 'ignore' }).unref();
+      launchToolExe(exeFull, toolDir);
       return sendJson(res, 200, { ok: true, message: `Đã gửi lệnh khởi chạy ${tool.name}!` });
     }
 
