@@ -120,6 +120,35 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $sig = '[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e);'
 $winMouse = Add-Type -MemberDefinition $sig -Name 'WinMouse' -Namespace 'Healer' -PassThru
+$cursorTypeDef = @"
+using System;
+using System.Runtime.InteropServices;
+namespace Healer {
+  public static class WinCursor {
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x; public int y; }
+    [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT ptScreenPos; }
+    [StructLayout(LayoutKind.Sequential)] public struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
+    [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO pci);
+    [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+    [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, int istepIfAniCur, IntPtr hbrFlickerFreeDraw, int diFlags);
+    [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr hObject);
+    public static void Draw(IntPtr hdc, int offsetX, int offsetY) {
+      CURSORINFO pci = new CURSORINFO();
+      pci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+      if (!GetCursorInfo(ref pci) || pci.flags != 1 || pci.hCursor == IntPtr.Zero) return;
+      int hx = 0, hy = 0;
+      ICONINFO ii;
+      if (GetIconInfo(pci.hCursor, out ii)) {
+        hx = ii.xHotspot; hy = ii.yHotspot;
+        if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+        if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+      }
+      DrawIconEx(hdc, pci.ptScreenPos.x - offsetX - hx, pci.ptScreenPos.y - offsetY - hy, pci.hCursor, 0, 0, 0, IntPtr.Zero, 3);
+    }
+  }
+}
+"@
+Add-Type -TypeDefinition $cursorTypeDef -ErrorAction SilentlyContinue
 $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   try {
@@ -133,6 +162,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
       $g = [System.Drawing.Graphics]::FromImage($bmp)
       $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+      try {
+        $hdc = $g.GetHdc()
+        [Healer.WinCursor]::Draw($hdc, $bounds.X, $bounds.Y)
+        $g.ReleaseHdc($hdc)
+      } catch {}
       $g.Dispose()
       $outBmp = $bmp
       if ($scale -lt 0.99) {
@@ -393,7 +427,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.0',
+        agentVersion: '1.4.1',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
