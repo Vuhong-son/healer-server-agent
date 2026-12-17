@@ -192,6 +192,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $y = [int]([Math]::Round([double]$cmd.yNorm * $bounds.Height))
       if ($cmd.type -eq 'move') {
         [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+      } elseif ($cmd.type -eq 'down') {
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+        $flag = if ($cmd.btn -eq 2) { 8 } else { 2 }
+        $winMouse::mouse_event($flag, 0, 0, 0, 0)
+      } elseif ($cmd.type -eq 'up') {
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+        $flag = if ($cmd.btn -eq 2) { 16 } else { 4 }
+        $winMouse::mouse_event($flag, 0, 0, 0, 0)
       } elseif ($cmd.type -eq 'click') {
         [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
         $winMouse::mouse_event(2, 0, 0, 0, 0)
@@ -427,7 +435,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.1',
+        agentVersion: '1.4.2',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
