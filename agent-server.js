@@ -14,6 +14,13 @@ const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.AGENT_PORT) || 18700;
 const INSTALL_ROOT = process.env.HEALER_INSTALL_ROOT || 'C:\\Healer Tool';
 
+const agentLogs = [];
+function pushAgentLog(level, msg) {
+  agentLogs.push({ t: new Date().toISOString(), level, msg: String(msg || '') });
+  if (agentLogs.length > 80) agentLogs.shift();
+}
+pushAgentLog('info', 'HEALER Server Agent khởi động...');
+
 // Prevent transient errors from crashing the 24/7 Server Agent
 process.on('uncaughtException', (err) => {
   console.error('[Agent uncaughtException]', err?.message || err);
@@ -503,7 +510,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.7',
+        agentVersion: '1.4.8',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -518,7 +525,8 @@ const server = http.createServer(async (req, res) => {
         capacity: { estChromeThreads, estPhoneThreads },
         uptimeHours: Number((os.uptime() / 3600).toFixed(1)),
         installRoot: INSTALL_ROOT,
-        tools
+        tools,
+        logs: agentLogs.slice(-50)
       });
     }
 
@@ -543,7 +551,8 @@ const server = http.createServer(async (req, res) => {
           estChromeThreads: Math.max(1, Math.floor(freeRamGb / 1.5)),
           estPhoneThreads: Math.max(1, Math.floor(freeRamGb / 3.2))
         },
-        uptimeHours: Number((os.uptime() / 3600).toFixed(1))
+        uptimeHours: Number((os.uptime() / 3600).toFixed(1)),
+        logs: agentLogs.slice(-50)
       });
     }
 
@@ -566,6 +575,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     async function updateSingleTool(tool) {
+      pushAgentLog('info', `⏳ Bắt đầu cập nhật ${tool.name}...`);
       await refreshDetectedAntidetect();
       const baseDir = resolveToolBaseDir(tool);
       const wasRunning = await checkPortOpen(tool.port);
@@ -596,6 +606,7 @@ const server = http.createServer(async (req, res) => {
             fs.cpSync(destDir, antidetectExt, { recursive: true });
           }
         }
+        pushAgentLog('ok', `🧩 Đã đồng bộ HEALER Extension vào Antidetect.`);
       }
 
       if (tool.id === 'healer-antidetect') {
@@ -625,7 +636,9 @@ const server = http.createServer(async (req, res) => {
           launchToolExe(exeFull, baseDir);
         }
       }
-      return readToolVersion(tool);
+      const ver = readToolVersion(tool);
+      pushAgentLog('ok', `✅ Cập nhật xong ${tool.name} (v${ver}).`);
+      return ver;
     }
 
     if (req.method === 'POST' && p === '/agent/update') {
@@ -672,6 +685,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { ok: false, error: `Chưa cài đặt ${tool.name}. Hãy bấm Tải & Cài từ GitHub trước!` });
       }
       launchToolExe(exeFull, toolDir);
+      pushAgentLog('ok', `▶️ Đã gửi lệnh bật ${tool.name}`);
       return sendJson(res, 200, { ok: true, message: `Đã gửi lệnh khởi chạy ${tool.name}!` });
     }
 
@@ -680,6 +694,7 @@ const server = http.createServer(async (req, res) => {
       const tool = TOOL_CATALOG.find(t => t.id === body.id);
       if (!tool || !tool.port) return sendJson(res, 400, { ok: false, error: 'Tool này không chạy cổng dịch vụ.' });
       await stopToolByPort(tool.port);
+      pushAgentLog('warn', `⏹️ Đã tắt ${tool.name} (cổng ${tool.port})`);
       return sendJson(res, 200, { ok: true, message: `Đã tắt ${tool.name} (cổng ${tool.port}).` });
     }
 
