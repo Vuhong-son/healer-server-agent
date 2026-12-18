@@ -510,7 +510,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.8',
+        agentVersion: '1.4.9',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -672,6 +672,43 @@ const server = http.createServer(async (req, res) => {
         failed,
         message: `Đã cập nhật ${updated.length} tool: ${updated.join(', ')}${failed.length ? ` | Lỗi: ${failed.join('; ')}` : ''}`
       });
+    }
+
+    if (req.method === 'POST' && p === '/agent/sync-extensions') {
+      const body = await readJsonBody(req);
+      const b64 = String(body.base64 || '').trim();
+      if (!b64) return sendJson(res, 400, { ok: false, error: 'Thiếu dữ liệu zip Extensions' });
+      await refreshDetectedAntidetect();
+      const tmpZip = path.join(os.tmpdir(), `healer_exts_${Date.now()}.zip`);
+      await fsp.writeFile(tmpZip, Buffer.from(b64, 'base64'));
+      const roots = new Set([path.join(INSTALL_ROOT, 'HEALER Antidetect')]);
+      const antiTool = TOOL_CATALOG.find(x => x.id === 'healer-antidetect');
+      if (antiTool) roots.add(resolveToolBaseDir(antiTool));
+      const home = os.homedir();
+      for (const cand of [
+        path.join(home, 'Desktop', 'Hidemium-Local-Unlimited-5.0.2'),
+        path.join(home, 'Downloads', 'healer-antidetect-Full'),
+        path.join(home, 'Downloads', 'HEALER Antidetect')
+      ]) {
+        if (fs.existsSync(cand)) roots.add(cand);
+      }
+      const synced = [];
+      try {
+        for (const root of roots) {
+          if (!fs.existsSync(root)) continue;
+          const extDir = path.join(root, 'Extensions');
+          await fsp.mkdir(extDir, { recursive: true });
+          await execFileAsync('powershell', [
+            '-NoProfile', '-WindowStyle', 'Hidden', '-Command',
+            `Expand-Archive -Path '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${extDir.replace(/'/g, "''")}' -Force`
+          ], { timeout: 120000, windowsHide: true });
+          synced.push(extDir);
+        }
+        pushAgentLog('ok', `🧩 Đã đồng bộ kho Extension vào ${synced.length} thư mục Hidemium.`);
+        return sendJson(res, 200, { ok: true, synced, message: `Đã đẩy toàn bộ Extension sang PC Server (${synced.length} thư mục)!` });
+      } finally {
+        await fsp.unlink(tmpZip).catch(() => {});
+      }
     }
 
     if (req.method === 'POST' && p === '/agent/start') {
