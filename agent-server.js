@@ -365,8 +365,49 @@ function checkPortOpen(port) {
   });
 }
 
+let detectedAntidetectDir = '';
+async function refreshDetectedAntidetect() {
+  try {
+    const { stdout } = await execFileAsync('powershell', [
+      '-NoProfile', '-WindowStyle', 'Hidden', '-Command',
+      "(Get-Process -Name 'hidemium_4' -ErrorAction SilentlyContinue | Select-Object -First 1).Path"
+    ], { timeout: 5000, windowsHide: true });
+    const p = String(stdout || '').trim();
+    if (p && fs.existsSync(p)) {
+      const root = path.dirname(path.dirname(p));
+      if (fs.existsSync(path.join(root, 'Hook'))) detectedAntidetectDir = root;
+    }
+  } catch {}
+}
+setTimeout(refreshDetectedAntidetect, 1500);
+setInterval(refreshDetectedAntidetect, 15000);
+
+function resolveToolBaseDir(tool) {
+  const std = path.join(INSTALL_ROOT, tool.folder);
+  if (tool.id !== 'healer-antidetect') return std;
+  if (fs.existsSync(path.join(std, 'App', 'hidemium_4.exe'))) return std;
+  if (detectedAntidetectDir && fs.existsSync(path.join(detectedAntidetectDir, 'App', 'hidemium_4.exe'))) {
+    return detectedAntidetectDir;
+  }
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, 'Desktop', 'Healer Tool', 'HEALER Antidetect'),
+    path.join(home, 'Desktop', 'HEALER Antidetect'),
+    path.join(home, 'Desktop', 'Hidemium-Local-Unlimited-5.0.2'),
+    path.join(home, 'Downloads', 'HEALER Antidetect'),
+    path.join(home, 'Downloads', 'healer-antidetect-Full')
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, 'App', 'hidemium_4.exe'))) {
+      detectedAntidetectDir = c;
+      return c;
+    }
+  }
+  return std;
+}
+
 function readToolVersion(tool) {
-  const baseDir = path.join(INSTALL_ROOT, tool.folder);
+  const baseDir = resolveToolBaseDir(tool);
   const pkgPath = tool.appSubDir
     ? path.join(baseDir, tool.appSubDir, 'package.json')
     : path.join(baseDir, 'manifest.json');
@@ -380,7 +421,7 @@ function readToolVersion(tool) {
 }
 
 function isToolInstalled(tool) {
-  const baseDir = path.join(INSTALL_ROOT, tool.folder);
+  const baseDir = resolveToolBaseDir(tool);
   if (tool.exe) return fs.existsSync(path.join(baseDir, tool.exe));
   return fs.existsSync(path.join(baseDir, 'manifest.json'));
 }
@@ -456,7 +497,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.4',
+        agentVersion: '1.4.5',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -518,37 +559,67 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === 'POST' && p === '/agent/update') {
-      const body = await readJsonBody(req);
-      const tool = TOOL_CATALOG.find(t => t.id === body.id);
-      if (!tool) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy Tool trong danh mục.' });
+    async function updateSingleTool(tool) {
+      await refreshDetectedAntidetect();
+      const baseDir = resolveToolBaseDir(tool);
       const wasRunning = await checkPortOpen(tool.port);
       if (tool.port) await stopToolByPort(tool.port);
 
       const destDir = tool.appSubDir
-        ? path.join(INSTALL_ROOT, tool.folder, tool.appSubDir)
-        : path.join(INSTALL_ROOT, tool.folder);
+        ? path.join(baseDir, tool.appSubDir)
+        : baseDir;
       const url = `https://raw.githubusercontent.com/${tool.repo}/main/app-update.zip`;
       await downloadAndExtract(url, destDir);
 
       if (tool.id === 'healer-extension') {
-        const antidetectExt = path.join(INSTALL_ROOT, 'HEALER Antidetect', 'Extensions', 'HEALER Extension');
-        if (fs.existsSync(path.join(INSTALL_ROOT, 'HEALER Antidetect'))) {
+        const antiTool = TOOL_CATALOG.find(x => x.id === 'healer-antidetect');
+        const antiRoot = antiTool ? resolveToolBaseDir(antiTool) : path.join(INSTALL_ROOT, 'HEALER Antidetect');
+        if (fs.existsSync(antiRoot)) {
+          const antidetectExt = path.join(antiRoot, 'Extensions', 'HEALER Extension');
           await fsp.mkdir(antidetectExt, { recursive: true });
           fs.cpSync(destDir, antidetectExt, { recursive: true });
         }
       }
 
       if (wasRunning && tool.exe) {
-        const exeFull = path.join(INSTALL_ROOT, tool.folder, tool.exe);
+        const exeFull = path.join(baseDir, tool.exe);
         if (fs.existsSync(exeFull)) {
-          launchToolExe(exeFull, path.join(INSTALL_ROOT, tool.folder));
+          launchToolExe(exeFull, baseDir);
+        }
+      }
+      return readToolVersion(tool);
+    }
+
+    if (req.method === 'POST' && p === '/agent/update') {
+      const body = await readJsonBody(req);
+      const tool = TOOL_CATALOG.find(t => t.id === body.id);
+      if (!tool) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy Tool trong danh mục.' });
+      const ver = await updateSingleTool(tool);
+      return sendJson(res, 200, {
+        ok: true,
+        message: `Đã cập nhật OTA cho ${tool.name} (v${ver}) — giữ nguyên dữ liệu!`,
+        version: ver
+      });
+    }
+
+    if (req.method === 'POST' && p === '/agent/update-all') {
+      await refreshDetectedAntidetect();
+      const updated = [];
+      const failed = [];
+      for (const tool of TOOL_CATALOG) {
+        if (!isToolInstalled(tool)) continue;
+        try {
+          const ver = await updateSingleTool(tool);
+          updated.push(`${tool.name} (v${ver})`);
+        } catch (err) {
+          failed.push(`${tool.name}: ${err.message}`);
         }
       }
       return sendJson(res, 200, {
         ok: true,
-        message: `Đã cập nhật OTA cho ${tool.name} (v${readToolVersion(tool)}) — giữ nguyên dữ liệu data/!`,
-        version: readToolVersion(tool)
+        updated,
+        failed,
+        message: `Đã cập nhật ${updated.length} tool: ${updated.join(', ')}${failed.length ? ` | Lỗi: ${failed.join('; ')}` : ''}`
       });
     }
 
@@ -556,7 +627,8 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const tool = TOOL_CATALOG.find(t => t.id === body.id);
       if (!tool || !tool.exe) return sendJson(res, 400, { ok: false, error: 'Tool này không có file .exe để chạy nền.' });
-      const toolDir = path.join(INSTALL_ROOT, tool.folder);
+      await refreshDetectedAntidetect();
+      const toolDir = resolveToolBaseDir(tool);
       const exeFull = path.join(toolDir, tool.exe);
       if (!fs.existsSync(exeFull)) {
         return sendJson(res, 404, { ok: false, error: `Chưa cài đặt ${tool.name}. Hãy bấm Tải & Cài từ GitHub trước!` });
