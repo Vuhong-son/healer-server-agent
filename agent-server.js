@@ -497,7 +497,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.5',
+        agentVersion: '1.4.6',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -572,12 +572,26 @@ const server = http.createServer(async (req, res) => {
       await downloadAndExtract(url, destDir);
 
       if (tool.id === 'healer-extension') {
+        const extraRoots = new Set([path.join(INSTALL_ROOT, 'HEALER Antidetect')]);
         const antiTool = TOOL_CATALOG.find(x => x.id === 'healer-antidetect');
-        const antiRoot = antiTool ? resolveToolBaseDir(antiTool) : path.join(INSTALL_ROOT, 'HEALER Antidetect');
-        if (fs.existsSync(antiRoot)) {
-          const antidetectExt = path.join(antiRoot, 'Extensions', 'HEALER Extension');
-          await fsp.mkdir(antidetectExt, { recursive: true });
-          fs.cpSync(destDir, antidetectExt, { recursive: true });
+        if (antiTool) extraRoots.add(resolveToolBaseDir(antiTool));
+        const desktopOld = path.join(os.homedir(), 'Desktop', 'Hidemium-Local-Unlimited-5.0.2');
+        if (fs.existsSync(desktopOld)) extraRoots.add(desktopOld);
+        for (const root of extraRoots) {
+          if (fs.existsSync(root)) {
+            const antidetectExt = path.join(root, 'Extensions', 'HEALER Extension');
+            await fsp.mkdir(antidetectExt, { recursive: true });
+            fs.cpSync(destDir, antidetectExt, { recursive: true });
+          }
+        }
+      }
+
+      if (tool.id === 'healer-antidetect') {
+        const desktopOld = path.join(os.homedir(), 'Desktop', 'Hidemium-Local-Unlimited-5.0.2');
+        if (fs.existsSync(desktopOld) && desktopOld !== baseDir) {
+          const oldHook = path.join(desktopOld, 'Hook');
+          await fsp.mkdir(oldHook, { recursive: true });
+          fs.cpSync(destDir, oldHook, { recursive: true });
         }
       }
 
