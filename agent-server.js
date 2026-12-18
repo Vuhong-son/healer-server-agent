@@ -322,6 +322,12 @@ const TOOL_CATALOG = [
 ];
 
 function launchToolExe(exeFull, toolDir) {
+  try {
+    execFile('powershell', [
+      '-NoProfile', '-WindowStyle', 'Hidden', '-Command',
+      `Get-ChildItem -Path '${toolDir.replace(/'/g, "''")}' -Recurse -Include *.exe,*.vbs,*.bat,*.cmd,*.dll -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue`
+    ], { windowsHide: true }, () => {});
+  } catch {}
   const ext = path.extname(exeFull).toLowerCase();
   if (ext === '.vbs') {
     spawn('wscript.exe', [exeFull], { cwd: toolDir, detached: true, stdio: 'ignore' }).unref();
@@ -452,7 +458,7 @@ async function downloadAndExtract(url, destDir) {
       '-NoProfile',
       '-WindowStyle', 'Hidden',
       '-Command',
-      `Expand-Archive -Path '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`
+      `Expand-Archive -Path '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force; Get-ChildItem -Path '${destDir.replace(/'/g, "''")}' -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue`
     ], { timeout: 180000, windowsHide: true });
   } finally {
     await fsp.unlink(tmpZip).catch(() => {});
@@ -497,7 +503,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.6',
+        agentVersion: '1.4.7',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -575,8 +581,14 @@ const server = http.createServer(async (req, res) => {
         const extraRoots = new Set([path.join(INSTALL_ROOT, 'HEALER Antidetect')]);
         const antiTool = TOOL_CATALOG.find(x => x.id === 'healer-antidetect');
         if (antiTool) extraRoots.add(resolveToolBaseDir(antiTool));
-        const desktopOld = path.join(os.homedir(), 'Desktop', 'Hidemium-Local-Unlimited-5.0.2');
-        if (fs.existsSync(desktopOld)) extraRoots.add(desktopOld);
+        const home = os.homedir();
+        for (const cand of [
+          path.join(home, 'Desktop', 'Hidemium-Local-Unlimited-5.0.2'),
+          path.join(home, 'Downloads', 'healer-antidetect-Full'),
+          path.join(home, 'Downloads', 'HEALER Antidetect')
+        ]) {
+          if (fs.existsSync(cand)) extraRoots.add(cand);
+        }
         for (const root of extraRoots) {
           if (fs.existsSync(root)) {
             const antidetectExt = path.join(root, 'Extensions', 'HEALER Extension');
@@ -587,11 +599,23 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (tool.id === 'healer-antidetect') {
-        const desktopOld = path.join(os.homedir(), 'Desktop', 'Hidemium-Local-Unlimited-5.0.2');
-        if (fs.existsSync(desktopOld) && desktopOld !== baseDir) {
-          const oldHook = path.join(desktopOld, 'Hook');
-          await fsp.mkdir(oldHook, { recursive: true });
-          fs.cpSync(destDir, oldHook, { recursive: true });
+        const home = os.homedir();
+        for (const cand of [
+          path.join(home, 'Desktop', 'Hidemium-Local-Unlimited-5.0.2'),
+          path.join(home, 'Downloads', 'healer-antidetect-Full'),
+          path.join(home, 'Downloads', 'HEALER Antidetect')
+        ]) {
+          if (fs.existsSync(cand) && cand !== baseDir) {
+            const oldHook = path.join(cand, 'Hook');
+            await fsp.mkdir(oldHook, { recursive: true });
+            fs.cpSync(destDir, oldHook, { recursive: true });
+          }
+          if (fs.existsSync(cand)) {
+            await execFileAsync('powershell', [
+              '-NoProfile', '-WindowStyle', 'Hidden', '-Command',
+              `Get-ChildItem -Path '${cand.replace(/'/g, "''")}' -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue`
+            ], { timeout: 30000, windowsHide: true }).catch(() => {});
+          }
         }
       }
 
