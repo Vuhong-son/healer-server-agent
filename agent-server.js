@@ -456,7 +456,7 @@ const server = http.createServer(async (req, res) => {
       const estPhoneThreads = Math.max(1, Math.floor(freeRamGb / 3.2));
       return sendJson(res, 200, {
         ok: true,
-        agentVersion: '1.4.3',
+        agentVersion: '1.4.4',
         hostname: os.hostname(),
         platform: `${os.platform()} ${os.release()}`,
         cpuModel,
@@ -530,6 +530,14 @@ const server = http.createServer(async (req, res) => {
         : path.join(INSTALL_ROOT, tool.folder);
       const url = `https://raw.githubusercontent.com/${tool.repo}/main/app-update.zip`;
       await downloadAndExtract(url, destDir);
+
+      if (tool.id === 'healer-extension') {
+        const antidetectExt = path.join(INSTALL_ROOT, 'HEALER Antidetect', 'Extensions', 'HEALER Extension');
+        if (fs.existsSync(path.join(INSTALL_ROOT, 'HEALER Antidetect'))) {
+          await fsp.mkdir(antidetectExt, { recursive: true });
+          fs.cpSync(destDir, antidetectExt, { recursive: true });
+        }
+      }
 
       if (wasRunning && tool.exe) {
         const exeFull = path.join(INSTALL_ROOT, tool.folder, tool.exe);
